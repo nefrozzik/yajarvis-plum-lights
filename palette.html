@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Цвет кольца · Лайт 2</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#111116;color:#f6f5f8;font:15px/1.5 system-ui,sans-serif;display:grid;place-items:center}
+main{width:min(820px,100%);padding:32px 22px}header{display:flex;align-items:center;gap:15px;margin-bottom:24px}
+svg{width:53px;flex-shrink:0}h1{font-size:clamp(24px,4vw,32px);line-height:1.15;letter-spacing:-.7px;margin:0}p{margin:5px 0 0;color:#b1b1c0;font-size:14px}
+.box{padding:26px;background:#1c1c23;border:1px solid #32323d;border-radius:22px}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:34px;align-items:center}
+button,input{font:inherit;color:inherit}button{border:none;cursor:pointer;background:#2c2c37;border-radius:10px;padding:11px 14px;font-weight:600;transition:background .15s}
+button:hover{background:#393945}button:focus-visible,input:focus-visible,#wheel:focus-visible{outline:2px solid #ff9048;outline-offset:3px}
+#modes{display:flex;gap:3px;padding:4px;background:#101015;border-radius:13px;margin:0 0 18px}
+#modes button{flex:1;background:transparent;color:#aaaab7;font-size:14px;padding:9px 3px}
+#modes [aria-pressed=true]{background:#393943;color:white}
+#disc{position:relative;max-width:320px;margin:auto;aspect-ratio:1}
+#wheel{width:100%;height:100%;display:block;touch-action:none;border-radius:50%;cursor:crosshair}
+#dot{position:absolute;width:18px;height:18px;border:3px solid white;box-shadow:0 0 0 1px #0006,0 2px 6px #0006;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}
+#ends{display:flex;gap:9px}#ends button{display:flex;align-items:center;gap:9px;justify-content:center;flex:1;background:#14141b;border:1px solid #393944;font-size:14px}
+#ends [aria-pressed=true]{border-color:#ff8b41}#ends i{width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #fff3}
+#swatch{height:56px;border-radius:12px;margin:12px 0 17px;border:1px solid #ffffff16}
+label,.label{display:flex;justify-content:space-between;font-size:13px;color:#ceceda;font-weight:550;margin-bottom:9px}
+input[type=range]{appearance:none;width:100%;height:14px;margin:1px 0 19px;border-radius:8px;cursor:pointer}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 6px #0008}
+input[type=text]{min-width:0;width:100%;background:#131319;border:1px solid #3a3a47;border-radius:9px;padding:11px 12px;font:15px ui-monospace,monospace;text-transform:uppercase}
+#row{display:flex;gap:8px}#row input[type=color]{height:43px;width:58px;background:#292932;border-radius:9px;border:0;padding:4px;cursor:pointer}
+#chips{display:flex;justify-content:space-between;gap:5px;margin:17px 0}
+#chips button{width:24px;aspect-ratio:1;padding:0;border-radius:50%;border:1px solid #ffffff35}
+#chips button:hover{outline:2px solid white;outline-offset:2px}
+footer{padding-top:22px;border-top:1px solid #393941;margin-top:24px}
+#copy{width:100%;background:#ff904c;color:#231408;font-size:15px;padding:13px 10px}#copy:hover{background:#ffa162}
+#codes{font:14px ui-monospace,monospace;white-space:nowrap;user-select:all;color:white}
+.note{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
+.note b{font-size:15px}#message{font-size:13px;min-height:20px;margin-top:6px;color:#ffc49c}
+[hidden]{display:none!important}
+@media(max-width:670px){main{padding:22px 14px}.layout{grid-template-columns:1fr;gap:19px}.box{padding:18px}#disc{max-width:255px}.note{align-items:flex-start;flex-direction:column}header{margin-bottom:18px}footer{margin-top:13px;padding-top:16px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 60 60" fill="none" stroke-width="7" stroke-linecap="round" aria-hidden="true">
+<circle cx="30" cy="30" r="25" stroke="#262631"/>
+<path id="arc0" d="M30 5A25 25 0 0 1 54.45 35.2"/><path id="arc1" d="M51.65 42.5A25 25 0 0 1 11.42 46.73"/><path id="arc2" d="M8.35 42.5A25 25 0 0 1 22.27 6.22"/>
+<path d="M20 28v4m7-12v20m7-16v12m7-9v6" stroke="#eee" stroke-width="3"/>
+</svg>
+<div><h1>Цвет кольца</h1><p>Кольцо и эквалайзер · Лайт 2</p></div>
+</header>
+<section class="box">
+<div class="layout">
+<div><div id="disc"><canvas id="wheel" width="520" height="520" tabindex="0" aria-label="Цветовой круг. Стрелками влево и вправо измените тон, вверх и вниз — насыщенность."></canvas><div id="dot"></div></div></div>
+<div>
+<div id="modes" role="group" aria-label="Тип палитры"><button id="single">Свой цвет</button><button id="pair">Свой градиент</button></div>
+<div id="ends" role="group" aria-label="Точка градиента" hidden><button id="from"><i></i>Начало</button><button id="to"><i></i>Конец</button></div>
+<div id="swatch"></div>
+<label for="level">Яркость оттенка <output id="pct"></output></label>
+<input type="range" min="0" max="100" step="1" id="level">
+<label for="code">Цвет в HEX</label>
+<div id="row"><input id="code" spellcheck="false" type="text" maxlength="7" autocomplete="off"><input type="color" id="native" aria-label="Системная палитра"></div>
+<div id="chips" aria-label="Быстрые оттенки"></div>
+<button id="copy">Скопировать цвет</button><div id="message" aria-live="polite"></div>
+</div></div>
+<footer><div class="note"><b>Перенос в YaJarvis</b><span id="codes"></span></div>
+<p>В разделе «Кольцо» выберите <b id="which"></b> и сохраните настройки. В действиях нажмите «Выбрать цвет», затем «Вставить…». Вставьте скопированный код и нажмите «Продолжить».</p>
+<p>Эта страница работает без интернета и не включает подсветку.</p></footer>
+</section>
+</main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), wheel=el('wheel'),ctx=wheel.getContext('2d');
+const clamp=(v,lo=0,hi=1)=>Math.max(lo,Math.min(hi,v));
+function rgb(h,s,v){
+ const ch=n=>{const k=(n+h/60)%6;return Math.round(255*v*(1-s*clamp(Math.min(k,4-k))))};
+ return [ch(5),ch(3),ch(1)];
+}
+function hsv(hex){
+ const [r,g,b]=hex.slice(1).match(/../g).map(x=>parseInt(x,16)/255);
+ const v=Math.max(r,g,b), d=v-Math.min(r,g,b);
+ return [d?((v===r?(g-b)/d:v===g?(b-r)/d+2:(r-g)/d+4)*60+360)%360:0,v?d/v:0,v];
+}
+function hex(tuple){return '#'+rgb(...tuple).map(x=>x.toString(16).padStart(2,'0')).join('').toUpperCase()}
+let colors=[hsv('#22C6A8'),hsv('#9E5BFF')],active=0,pair=false;
+function drawWheel(){
+ const n=wheel.width,im=ctx.createImageData(n,n);
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+ const dx=(x+.5)/n*2-1,dy=(y+.5)/n*2-1,s=Math.hypot(dx,dy);
+ if(s<=1){const h=(Math.atan2(dy,dx)*180/Math.PI+360)%360; im.data.set([...rgb(h,s,1),255],4*(y*n+x));}}
+ ctx.putImageData(im,0,0);
+}
+function show(){
+ const [h,s,v]=colors[active],rad=h*Math.PI/180, [a,b]=colors.map(hex);
+ for(const [id,pressed] of [['single',!pair],['pair',pair],['from',!active],['to',!!active]])el(id).setAttribute('aria-pressed',String(pressed));
+ el('ends').hidden=!pair;
+ el('dot').style.left=(50+50*s*Math.cos(rad))+'%';el('dot').style.top=(50+50*s*Math.sin(rad))+'%';
+ el('level').value=Math.round(v*100);el('level').style.background='linear-gradient(90deg,black,'+hex([h,s,1])+')';
+ el('pct').textContent=el('level').value+'%';
+ el('native').value=el('code').value=hex(colors[active]);el('message').textContent='';
+ el('from').firstChild.style.background=a;el('to').firstChild.style.background=b;
+ el('swatch').style.background=pair?'linear-gradient(100deg,'+a+','+b+')':a;
+ for(let i=0;i<3;i++)el('arc'+i).setAttribute('stroke',pair&&i?b:a);
+ el('which').textContent=pair?'«Свой градиент»':'«Свой цвет»';
+ el('codes').textContent=pair?a+' '+b:a;
+ el('copy').textContent=pair?'Скопировать градиент':'Скопировать цвет';
+}
+function pick(e){
+ const r=wheel.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*2-1,y=(e.clientY-r.top)/r.height*2-1;
+ colors[active]=[(Math.atan2(y,x)*180/Math.PI+360)%360,clamp(Math.hypot(x,y)),colors[active][2]];show();
+}
+wheel.onpointerdown=e=>{wheel.setPointerCapture(e.pointerId);pick(e)};
+wheel.onpointermove=e=>{if(wheel.hasPointerCapture(e.pointerId))pick(e)};
+wheel.onkeydown=e=>{
+ let [h,s,v]=colors[active];if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();
+ if(e.key==='ArrowLeft')h-=3;if(e.key==='ArrowRight')h+=3;if(e.key==='ArrowUp')s+=.025;if(e.key==='ArrowDown')s-=.025;
+ colors[active]=[(h+360)%360,clamp(s),v];show();
+};
+el('level').oninput=e=>{colors[active][2]=Number(e.target.value)/100;show()};
+el('native').oninput=e=>{colors[active]=hsv(e.target.value);show()};
+el('code').onchange=e=>{let v=e.target.value.trim();if(/^#?[0-9a-f]{6}$/i.test(v))colors[active]=hsv('#'+v.slice(-6));show()};
+el('single').onclick=()=>{pair=false;active=0;show()};el('pair').onclick=()=>{pair=true;show()};
+el('from').onclick=()=>{active=0;show()};el('to').onclick=()=>{active=1;show()};
+for(const c of ['#FF2037','#FF8024','#FFD21A','#A9FD4B','#22C6A8','#00BEFA','#2545FF','#9E5BFF','#FF70BA','#FFBAD7','#FFFFFF']){
+ const btn=document.createElement('button');btn.style.background=c;btn.title=c;btn.setAttribute('aria-label',c);btn.onclick=()=>{colors[active]=hsv(c);show()};el('chips').append(btn);
+}
+el('copy').onclick=async()=>{
+ const v=el('codes').textContent;let ok=false;
+ try{await navigator.clipboard.writeText(v);ok=true}catch{
+ const range=document.createRange();range.selectNodeContents(el('codes'));const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+ try{ok=document.execCommand('copy')}catch{}
+ }
+ el('message').textContent=ok?'Скопировано. Вставьте в карточке плагина.':'Выделенный код можно скопировать вручную.';
+};
+drawWheel();show();
+</script>
+</body>
+</html>
