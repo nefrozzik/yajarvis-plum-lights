@@ -7,7 +7,6 @@ use std::{
 };
 
 const FB: &str = "/dev/fb0";
-const SENSOR: &str = "/sys/bus/iio/devices/iio:device0";
 const LED: &str = "/sys/class/leds/plum:white:clock";
 fn path(i: usize) -> String {
     let part = if i < 28 {
@@ -17,34 +16,67 @@ fn path(i: usize) -> String {
     };
     format!("{LED}{part}/brightness")
 }
-pub fn supported() -> bool {
-    Path::new(&path(0)).exists()
-        && Path::new(&path(29)).exists()
-        && Path::new("/sys/class/leds/plum:red:ring1").exists()
-        && [
-            ("name", "YNDX LED ring"),
-            ("virtual_size", "3,1"),
-            ("bits_per_pixel", "24"),
-        ]
-        .iter()
-        .all(|(k, v)| {
-            fs::read_to_string(format!("/sys/class/graphics/fb0/{k}")).is_ok_and(|s| s.trim() == *v)
-        })
+#[derive(Clone, Copy)]
+pub struct Hardware {
+    pub ring: bool,
+    pub clock: bool,
+}
+impl Hardware {
+    pub fn detect(root: &Path) -> Self {
+        let exists = |name: &str| root.join(name.trim_start_matches('/')).exists();
+        let clock = (0..31).all(|i| exists(&path(i)));
+        let ring = exists(FB)
+            && (1..=3).all(|zone| {
+                ["red", "green", "blue"].iter().all(|color| {
+                    exists(&format!("/sys/class/leds/plum:{color}:ring{zone}/trigger"))
+                })
+            })
+            && [
+                ("name", "YNDX LED ring"),
+                ("virtual_size", "3,1"),
+                ("bits_per_pixel", "24"),
+                ("stride", "9"),
+            ]
+            .iter()
+            .all(|(k, v)| {
+                fs::read_to_string(root.join(format!("sys/class/graphics/fb0/{k}")))
+                    .is_ok_and(|s| s.trim() == *v)
+            });
+        Self { ring, clock }
+    }
+}
+fn sensor_lux(root: &Path) -> Option<f32> {
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("iio:device")
+        {
+            continue;
+        }
+        let dir = entry.path();
+        if !fs::read_to_string(dir.join("name")).is_ok_and(|s| s.trim() == "ltr308als01") {
+            continue;
+        }
+        let read = |field: &str| {
+            fs::read_to_string(dir.join(format!("in_intensity_{field}")))
+                .ok()?
+                .trim()
+                .parse::<f32>()
+                .ok()
+        };
+        if let (Some(1.), Some(raw), Some(scale)) = (read("en"), read("raw"), read("scale"))
+            && raw >= 0.
+            && scale > 0.
+            && (raw * scale).is_finite()
+        {
+            return Some(raw * scale);
+        }
+    }
+    None
 }
 pub fn lux() -> Option<f32> {
-    if fs::read_to_string(format!("{SENSOR}/name")).ok()?.trim() != "ltr308als01" {
-        return None;
-    }
-    let read = |k: &str| {
-        fs::read_to_string(format!("{SENSOR}/in_intensity_{k}"))
-            .ok()?
-            .trim()
-            .parse::<f32>()
-            .ok()
-    };
-    let raw = read("raw")?;
-    let scale = read("scale")?;
-    (read("en") == Some(1.) && raw >= 0. && scale > 0.).then_some(raw * scale)
+    sensor_lux(Path::new("/sys/bus/iio/devices"))
 }
 pub fn ducking() -> bool {
     let mut b = [0; 16];
@@ -81,8 +113,6 @@ pub fn ducking() -> bool {
 pub struct Audio {
     #[cfg(target_os = "linux")]
     mapping: Option<Mapping>,
-    #[cfg(target_os = "linux")]
-    hash: Option<u64>,
     pub pcm: Vec<i32>,
 }
 #[cfg(target_os = "linux")]
@@ -113,12 +143,11 @@ impl Audio {
         let id = unsafe { libc::shmget(key, 0, 0o444) };
         if id < 0 {
             self.mapping = None;
-            self.hash = None;
             return false;
         }
-        if self.mapping.as_ref().is_none_or(|m| m.id != id) {
+        let mut changed = self.mapping.as_ref().is_none_or(|m| m.id != id);
+        if changed {
             self.mapping = None;
-            self.hash = None;
             let mut ds: libc::shmid_ds = unsafe { std::mem::zeroed() };
             if unsafe { libc::shmctl(id, libc::IPC_STAT, &mut ds) } != 0 || ds.shm_segsz != bytes {
                 return false;
@@ -135,15 +164,12 @@ impl Audio {
             self.pcm.resize(bytes / 4, 0);
         }
         let m = self.mapping.as_ref().unwrap();
-        let mut h = 0u64;
         for (i, sample) in self.pcm.iter_mut().take(m.len).enumerate() {
             let v = unsafe { m.ptr.add(i).read_volatile() };
+            changed |= *sample != v;
             *sample = v;
-            if i % 31 == 0 {
-                h = h.rotate_left(7) ^ (v as u32 as u64);
-            }
         }
-        self.hash.replace(h) != Some(h)
+        changed
     }
     #[cfg(not(target_os = "linux"))]
     pub fn refresh(&mut self, _source: usize) -> bool {
@@ -273,6 +299,19 @@ fn write_led(i: usize, v: u8) -> bool {
         .and_then(|mut f| f.write_all(v.to_string().as_bytes()))
         .is_ok()
 }
+// A partial clock refresh touches only changed segments. A volume indicator,
+// timer or other unrelated frame must keep control of the display.
+fn mixed(cur: &Screen, last: &Screen, clock: &Screen, expected: &Screen) -> bool {
+    let mut face_left = false;
+    for i in 0..28 {
+        if cur[i] == last[i] {
+            face_left |= cur[i] != 0;
+        } else if cur[i] != clock[i] && cur[i] != expected[i] {
+            return false;
+        }
+    }
+    face_left
+}
 #[derive(Default)]
 pub struct Clock {
     saved: Option<(u64, Screen)>,
@@ -283,6 +322,11 @@ impl Clock {
     pub fn release(&mut self) {
         if let Some((start, saved)) = self.saved.take() {
             let restore = advanced(saved, minutes().saturating_sub(start));
+            if !snapshot().is_some_and(|cur| {
+                cur[..28] == self.last[..28] || mixed(&cur, &self.last, &saved, &restore)
+            }) {
+                return;
+            }
             for (i, &v) in restore.iter().enumerate() {
                 if v != self.last[i] && segment(i) == Some(self.last[i]) {
                     write_led(i, v);
@@ -301,8 +345,16 @@ impl Clock {
             if self.saved.is_none() || cur != self.last {
                 if time(&cur).is_none() && cur[..28].iter().any(|&v| v > 0) {
                     // Partial system updates to the colon should not stop the bars.
-                    if self.saved.is_none() || cur[..28] != self.last[..28] {
-                        self.release();
+                    if !self.saved.is_some_and(|(start, base)| {
+                        cur[..28] == self.last[..28]
+                            || mixed(
+                                &cur,
+                                &self.last,
+                                &base,
+                                &advanced(base, minutes().saturating_sub(start)),
+                            )
+                    }) {
+                        self.saved = None;
                         return false;
                     }
                 } else {
@@ -328,6 +380,34 @@ impl Drop for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sensor_may_have_another_index() {
+        let dir = std::env::temp_dir().join(format!(
+            "{}-lux-{}",
+            env!("CARGO_PKG_NAME"),
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let other = dir.join("iio:device0");
+        let sensor = dir.join("iio:device3");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("name"), "other").unwrap();
+        assert_eq!(sensor_lux(&dir), None);
+        fs::create_dir(&sensor).unwrap();
+        for (k, v) in [
+            ("name", "ltr308als01"),
+            ("in_intensity_en", "1"),
+            ("in_intensity_raw", "40"),
+            ("in_intensity_scale", "0.5"),
+        ] {
+            fs::write(sensor.join(k), v).unwrap();
+        }
+        assert_eq!(sensor_lux(&dir), Some(20.));
+        fs::write(sensor.join("in_intensity_en"), "0").unwrap();
+        assert_eq!(sensor_lux(&dir), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[cfg(target_os = "linux")]
     pub(super) fn private_key(key: i32) -> i32 {
         0x54000000 + (std::process::id() as i32 & 0x7ffff) * 2 + (key & 1)
@@ -370,6 +450,9 @@ mod tests {
                 assert!(!audio.refresh(src));
                 assert_eq!(audio.pcm.len(), bytes / 4);
                 let samples = unsafe { std::slice::from_raw_parts_mut(area.1, bytes / 4) };
+                samples[1] = 100;
+                assert!(audio.refresh(src));
+                assert!(!audio.refresh(src));
                 for (i, v) in samples.iter_mut().enumerate() {
                     *v = ((i as f32 * 0.006).sin() * 4500.) as i32;
                 }
@@ -382,6 +465,46 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(target_os = "linux")]
+    fn independent_outputs() {
+        let root = std::env::temp_dir().join(format!("plum-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let put = |name: &str, value: &str| {
+            let p = root.join(name.trim_start_matches('/'));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, value).unwrap();
+        };
+        let check = || {
+            let h = Hardware::detect(&root);
+            (h.ring, h.clock)
+        };
+        assert_eq!(check(), (false, false));
+        put(FB, "");
+        for (k, v) in [
+            ("name", "YNDX LED ring"),
+            ("virtual_size", "3,1"),
+            ("bits_per_pixel", "24"),
+            ("stride", "9"),
+        ] {
+            put(&format!("sys/class/graphics/fb0/{k}"), v);
+        }
+        for i in 1..=3 {
+            for color in ["red", "green", "blue"] {
+                put(&format!("sys/class/leds/plum:{color}:ring{i}/trigger"), "");
+            }
+        }
+        assert_eq!(check(), (true, false));
+        for i in 0..30 {
+            put(&path(i), "0");
+        }
+        assert_eq!(check(), (true, false));
+        put(&path(30), "0");
+        assert_eq!(check(), (true, true));
+        put("sys/class/graphics/fb0/virtual_size", "8,1");
+        assert_eq!(check(), (false, true));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn clock_rollover() {
         let mut f = [0; 31];
         for (i, d) in [2, 3, 5, 9].into_iter().enumerate() {
@@ -391,6 +514,12 @@ mod tests {
                 }
             }
         }
+        let bars = [100; 31];
+        let mut partial = bars;
+        partial[2] = f[2];
+        assert!(mixed(&partial, &bars, &f, &advanced(f, 1)));
+        partial[3] = 11;
+        assert!(!mixed(&partial, &bars, &f, &advanced(f, 1)));
         assert_eq!(time(&f), Some(1439));
         assert_eq!(time(&advanced(f, 2)), Some(1));
         assert_eq!(advanced([0; 31], 3), [0; 31]);

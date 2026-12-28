@@ -40,7 +40,7 @@ fn music() -> Sound {
 fn default_ranges() {
     let s = defaults();
     assert_eq!((s.smooth, s.esmooth, s.sense, s.esense), (0., 0., 1., 1.));
-    assert_eq!((s.style, s.source, s.mode, s.palette), (7, 1, 4, 13));
+    assert_eq!((s.style, s.source, s.mode, s.palette), (7, 2, 4, 13));
     assert!(!s.auto);
     assert_eq!((s.bright, s.ebright, s.bass), (1., 1., 1.75));
     assert!((s.floor - 0.1).abs() < 0.001 && (s.speed - 0.23).abs() < 0.001);
@@ -228,4 +228,40 @@ fn voice_commands() {
             "declined"
         );
     }
+}
+
+#[test]
+fn choose_active_audio() {
+    assert_eq!(defaults().source, 2);
+    for (name, idx) in [
+        ("Звук колонки", 0),
+        ("Отдельный выход (Loopback)", 1),
+        ("Только Soloist (Loopback)", 1),
+    ] {
+        assert_eq!(Settings::parse(&json!({"source":name})).source, idx);
+    }
+    let now = Instant::now();
+    let mut inputs = [Input::default(), Input::default()];
+    assert_eq!(audio_source(2, &inputs, now), None);
+    inputs[0].signal = Some(now);
+    assert_eq!(audio_source(2, &inputs, now), Some(0));
+    assert_eq!(audio_source(1, &inputs, now), None);
+    inputs[1].signal = Some(now);
+    assert_eq!(audio_source(2, &inputs, now), Some(1));
+    assert_eq!(audio_source(0, &inputs, now), Some(0));
+    let later = now + Duration::from_millis(450);
+    assert_eq!(audio_source(2, &inputs, later), None);
+    inputs[0].signal = Some(later);
+    assert_eq!(audio_source(2, &inputs, later), Some(0));
+}
+
+#[test]
+fn commands_without_clock() {
+    let mut c = Control::new(&Value::Null, Value::Null);
+    c.hw.clock = false;
+    c.eq = false;
+    assert!(c.switch(Target::Eq, true).is_err());
+    assert_eq!(c.switch(Target::Both, true).unwrap(), "Кольцо включено");
+    assert!(c.ring && !c.eq);
+    assert!(report_summary(&c, &Report::default()).contains("нет дисплея"));
 }

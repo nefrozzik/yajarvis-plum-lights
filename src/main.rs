@@ -61,6 +61,7 @@ fn voice_action(text: &str) -> Option<(Target, bool)> {
 }
 #[derive(Clone)]
 struct Control {
+    hw: device::Hardware,
     cfg: Settings,
     ring: bool,
     eq: bool,
@@ -70,6 +71,10 @@ struct Control {
 impl Control {
     fn new(params: &Value, old: Value) -> Self {
         Self {
+            hw: device::Hardware {
+                ring: true,
+                clock: true,
+            },
             cfg: palette::configured(params),
             ring: old["ring"].as_bool().unwrap_or(true),
             eq: old["eq"].as_bool().unwrap_or(true),
@@ -78,6 +83,13 @@ impl Control {
         }
     }
     fn switch(&mut self, target: Target, on: bool) -> Result<String, String> {
+        let target = match target {
+            Target::Both if !self.hw.clock => Target::Ring,
+            Target::Both if !self.hw.ring => Target::Eq,
+            Target::Eq if !self.hw.clock => return Err("Дисплей часов недоступен".into()),
+            Target::Ring if !self.hw.ring => return Err("Кольцо недоступно".into()),
+            t => t,
+        };
         let r = if target == Target::Eq { self.ring } else { on };
         let e = if target == Target::Ring { self.eq } else { on };
         if r != self.ring || e != self.eq {
@@ -115,7 +127,7 @@ impl Control {
 struct Report {
     light: Option<f32>,
     factor: f32,
-    music: bool,
+    input: Option<usize>,
     ring: bool,
     eq: bool,
     blocked: bool,
@@ -130,7 +142,9 @@ fn report_summary(c: &Control, r: &Report) -> String {
     } else {
         format!("{:.0}% от заданной", r.factor * 100.)
     };
-    let ring = if !c.ring {
+    let ring = if !c.hw.ring {
+        "недоступно"
+    } else if !c.ring {
         "выключено"
     } else if r.blocked {
         "ожидает освобождения"
@@ -141,7 +155,9 @@ fn report_summary(c: &Control, r: &Report) -> String {
     } else {
         "включено"
     };
-    let eq = if !c.eq {
+    let eq = if !c.hw.clock {
+        "нет дисплея"
+    } else if !c.eq {
         "выключен"
     } else if c.cfg.style == 11 {
         "штатный режим"
@@ -150,23 +166,61 @@ fn report_summary(c: &Control, r: &Report) -> String {
     } else {
         "включён"
     };
-    let signal = if r.music {
-        "Есть сигнал"
-    } else {
-        "Ожидание музыки"
+    let signal = match r.input {
+        Some(1) => "Есть сигнал с Loopback",
+        Some(0) => "Есть сигнал с общего выхода",
+        _ => "Ожидание музыки",
     };
     format!("{signal}. Кольцо — {ring}, экран — {eq}. Яркость — {light}.")
 }
 type Shared = Arc<Mutex<Control>>;
 type Diagnostics = Arc<Mutex<Report>>;
 
+#[derive(Default)]
+struct Input {
+    audio: device::Audio,
+    meter: Meter,
+    signal: Option<Instant>,
+    sound: effect::Sound,
+    changed: Option<Instant>,
+}
+impl Input {
+    fn poll(&mut self, src: usize, now: Instant, dt: f32) {
+        if self.audio.refresh(src) {
+            self.changed = Some(now);
+            self.sound = self.meter.sample(&self.audio.pcm, dt);
+            if self.sound.loud > 0.005 {
+                self.signal = Some(now);
+            }
+        } else if self
+            .changed
+            .is_some_and(|t| now.duration_since(t) > Duration::from_millis(155))
+        {
+            self.sound = effect::Sound::default();
+        }
+        if self
+            .signal
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(425))
+        {
+            self.signal = None;
+            self.meter = Meter::default();
+        }
+    }
+}
+fn audio_source(mode: usize, inputs: &[Input; 2], now: Instant) -> Option<usize> {
+    [1, 0].into_iter().find(|&i| {
+        (mode == 2 || mode == i)
+            && inputs[i]
+                .signal
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(425))
+    })
+}
 fn worker(control: Shared, report: Diagnostics, dry: bool) {
-    let mut audio = device::Audio::default();
+    let mut inputs = [Input::default(), Input::default()];
     let mut ring = device::Ring::default();
     let mut lease = soloist::Lease::default();
     let mut last_request = None;
     let mut clock = device::Clock::default();
-    let mut meter = Meter::default();
     let mut anim = Animation::default();
     let start = Instant::now();
     let (mut last, mut sensor_at, mut guard_at, mut screen_at, mut grace) =
@@ -177,9 +231,6 @@ fn worker(control: Shared, report: Diagnostics, dry: bool) {
     let mut source = usize::MAX;
     let mut active = false;
     let mut frames = 0u64;
-    let mut last_signal: Option<Instant> = None;
-    let mut last_sound = effect::Sound::default();
-    let mut last_change = start;
     loop {
         let now = Instant::now();
         let c = control.lock().unwrap().clone();
@@ -213,22 +264,22 @@ fn worker(control: Shared, report: Diagnostics, dry: bool) {
         let want_ring = c.ring && !blocked;
         let want_clock = c.eq && s.style != 11;
         let allow = (want_ring || want_clock) && now >= c.until && now >= grace;
-        if source != s.source || !allow {
-            source = s.source;
-            last_signal = None;
-            audio = device::Audio::default();
+        let mode = if allow { s.source } else { usize::MAX };
+        if source != mode {
+            source = mode;
+            inputs = Default::default();
+            anim = Animation::default();
         }
-        if allow && audio.refresh(source) {
-            last_change = now;
-            let sound = meter.sample(&audio.pcm, dt);
-            if sound.loud > 0.005 {
-                last_signal = Some(now);
+        if allow {
+            for (i, input) in inputs.iter_mut().enumerate() {
+                if mode == 2 || mode == i {
+                    input.poll(i, now, dt);
+                }
             }
-            last_sound = sound;
-        } else if now.duration_since(last_change).as_millis() > 155 {
-            last_sound = effect::Sound::default();
         }
-        let playing = allow && last_signal.is_some_and(|t| (now - t).as_millis() < 425);
+        let selected = audio_source(mode, &inputs, now);
+        let playing = selected.is_some();
+        let last_sound = selected.map(|i| inputs[i].sound).unwrap_or_default();
         let (mut ring_ok, mut eq_ok) = (false, false);
         if playing {
             if want_ring {
@@ -252,14 +303,13 @@ fn worker(control: Shared, report: Diagnostics, dry: bool) {
         } else if active {
             ring.release();
             clock.release();
-            meter = Meter::default();
             anim = Animation::default();
         }
         active = playing;
         *report.lock().unwrap() = Report {
             light: ambient,
             factor,
-            music: playing,
+            input: selected,
             ring: ring_ok,
             eq: eq_ok,
             blocked,
@@ -346,12 +396,15 @@ fn write(w: &mut impl Write, v: Value) -> io::Result<()> {
 fn main() -> io::Result<()> {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let dry = mode == "--dry-run" || mode == "--check";
+    let hw = device::Hardware::detect(std::path::Path::new("/"));
     if mode == "--check" {
+        let mut extra = Input::default();
         let mut a = device::Audio::default();
         let mut meter = Meter::default();
         let mut changed = 0;
         let mut sound = 0;
         for _ in 0..15 {
+            extra.poll(1, Instant::now(), 0.04);
             if a.refresh(0) {
                 changed += 1;
                 if meter.sample(&a.pcm, 0.04).loud > 0.005 {
@@ -362,8 +415,8 @@ fn main() -> io::Result<()> {
         }
         println!(
             "{}",
-            json!({"supported":device::supported(),"sensor":device::lux(),"blocked":soloist::blocked(),
-            "playback_frames":a.pcm.len()/2,"changed":changed,"signal":sound,"dialog":device::ducking()})
+            json!({"supported":hw.ring||hw.clock,"ring":hw.ring,"clock":hw.clock,"sensor":device::lux(),"blocked":soloist::blocked(),
+            "loopback_frames":extra.audio.pcm.len()/2,"loopback_signal":extra.signal.is_some(),"playback_frames":a.pcm.len()/2,"changed":changed,"signal":sound,"dialog":device::ducking()})
         );
         return Ok(());
     }
@@ -372,16 +425,22 @@ fn main() -> io::Result<()> {
     if first["method"] != "init" || first["params"]["api"] != 1 {
         return write(&mut w, json!({"error":"Нужен YaJarvis API 1"}));
     }
-    if !dry && !device::supported() {
+    if !dry && !hw.ring && !hw.clock {
         return write(
             &mut w,
-            json!({"error":"Нужна Станция Лайт 2 с часами (Plum), кольцом 3×1 и дисплеем."}),
+            json!({"error":"На Лайт 2 не найдено совместимое кольцо или дисплей часов."}),
         );
     }
     let c = Arc::new(Mutex::new(Control::new(
         &first["params"]["settings"],
         load("power.json"),
     )));
+    if !dry {
+        let mut ctl = c.lock().unwrap();
+        ctl.hw = hw;
+        ctl.ring &= hw.ring;
+        ctl.eq &= hw.clock;
+    }
     let state = Arc::new(Mutex::new(Report::default()));
     let (a, b) = (c.clone(), state.clone());
     let render = thread::spawn(move || worker(a, b, dry));

@@ -41,7 +41,7 @@ runtime = {name: Path(name).read_bytes() for name in ("plugin.json", "icon.svg",
 runtime[main] = binary
 runtime["THIRD-PARTY.txt"] = "\n\n".join(notices).encode("utf-8")
 source = {k: v for k, v in runtime.items() if k != main}
-for f in [Path(n) for n in ("Cargo.toml", "Cargo.lock", "README.md", "pack.py")] + sorted(Path("src").glob("*.rs")):
+for f in [Path(n) for n in ("Cargo.toml", "Cargo.lock", "README.md", "CHANGELOG.md", "pack.py")] + sorted(Path("src").glob("*.rs")):
     source[f.as_posix()] = f.read_bytes()
 
 def make(name, items):
@@ -61,6 +61,7 @@ def make(name, items):
     print(name, path.stat().st_size, "bytes")
     return hashlib.sha256(path.read_bytes()).hexdigest() + "  " + name
 
-hashes = [make("jarvis-plugin-arm64.zip", runtime), make("plum-lights-source.zip", source)]
+installer = f"{main}-v{manifest['version']}-arm64.zip"
+hashes = [make(installer, runtime), make("plum-lights-source.zip", source)]
 (OUT / "SHA256SUMS.txt").write_text("\n".join(hashes) + "\n", encoding="ascii")
 print("ELF SHA256", hashlib.sha256(binary).hexdigest())
