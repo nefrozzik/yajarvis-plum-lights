@@ -64,9 +64,9 @@ fn sensor_curve() {
     assert_eq!(effect::ambient(Some(0.), &s), 1.);
 }
 #[test]
-fn only_panel_can_switch_effects() {
+fn unrelated_requests_do_not_switch_effects() {
     let m: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
-    assert!(m.get("command_prefixes").is_none());
+    assert_eq!(m["command_prefixes"].as_array().unwrap().len(), 24);
     assert_eq!(m["provides"], json!(["events"]));
     assert_eq!(m["permissions"], json!(["events", "storage"]));
     let state = Arc::new(Mutex::new(Control::new(
@@ -76,7 +76,6 @@ fn only_panel_can_switch_effects() {
     let report = Arc::new(Mutex::new(Report::default()));
     for (method, params) in [
         ("command", json!("выключи кольцо")),
-        ("voice.command", json!({"text":"включи эквалайзер"})),
         (
             "tool",
             json!({"name":"plum_display_equalizer","arguments":{"enabled":true}}),
@@ -185,4 +184,48 @@ fn protocol_roundtrip() {
     write(&mut bytes, command.clone()).unwrap();
     assert_eq!(read(&mut bytes.as_slice()).unwrap(), command);
     assert!(read(&mut [0xffu8; 4].as_slice()).is_err());
+}
+
+#[test]
+fn voice_commands() {
+    let m: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let phrases = m["command_prefixes"].as_array().unwrap();
+    for phrase in phrases {
+        let p = phrase.as_str().unwrap();
+        let (target, on) = voice_action(p).unwrap();
+        assert_eq!(on, p.starts_with("включ"));
+        assert_eq!(
+            target,
+            if p.ends_with("кольцо") {
+                Target::Ring
+            } else if p.ends_with("эквалайзер") {
+                Target::Eq
+            } else {
+                Target::Both
+            }
+        );
+    }
+    for p in [
+        "Включи всё вместе!",
+        "Включи кольцо и эквалайзер, пожалуйста",
+        "включить эквалайзер и кольцо вместе",
+    ] {
+        assert_eq!(voice_action(p), Some((Target::Both, true)));
+    }
+    let control = Arc::new(Mutex::new(Control::new(&Value::Null, Value::Null)));
+    let report = Arc::new(Mutex::new(Report::default()));
+    for p in [
+        "выключи всё",
+        "включи свет",
+        "не включай кольцо",
+        "выключи кольцо через минуту",
+        "включи эквалайзер и выключи кольцо",
+        "отключи музыку",
+        "",
+    ] {
+        assert_eq!(
+            handle("voice.command", &json!({"text":p}), &control, &report).unwrap()["status"],
+            "declined"
+        );
+    }
 }

@@ -26,6 +26,39 @@ fn save(name: &str, v: &Value) -> Result<(), String> {
         .and_then(|_| fs::rename(next, name))
         .map_err(|_| "Не удалось сохранить состояние в каталоге плагина".into())
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Ring,
+    Eq,
+    Both,
+}
+
+fn voice_action(text: &str) -> Option<(Target, bool)> {
+    let text = text.to_lowercase().replace('ё', "е");
+    let words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let words = words.strip_suffix(&["пожалуйста"]).unwrap_or(&words);
+    let (verb, object) = words.split_first()?;
+    let on = match *verb {
+        "включи" | "включить" => true,
+        "выключи" | "выключить" | "отключи" | "отключить" => false,
+        _ => return None,
+    };
+    let target = match object {
+        ["кольцо"] => Target::Ring,
+        ["эквалайзер"] => Target::Eq,
+        ["светомузыку"] | ["все", "вместе"] => Target::Both,
+        ["кольцо", "и", "эквалайзер", tail @ ..] | ["эквалайзер", "и", "кольцо", tail @ ..]
+            if tail.is_empty() || tail == ["вместе"] =>
+        {
+            Target::Both
+        }
+        _ => return None,
+    };
+    Some((target, on))
+}
 #[derive(Clone)]
 struct Control {
     cfg: Settings,
@@ -44,22 +77,27 @@ impl Control {
             stop: false,
         }
     }
-    fn switch(&mut self, eq: bool, on: bool) -> Result<String, String> {
-        let r = if eq { self.ring } else { on };
-        let e = if eq { on } else { self.eq };
+    fn switch(&mut self, target: Target, on: bool) -> Result<String, String> {
+        let r = if target == Target::Eq { self.ring } else { on };
+        let e = if target == Target::Ring { self.eq } else { on };
         if r != self.ring || e != self.eq {
             save("power.json", &json!({"ring":r,"eq":e}))?;
         }
         self.ring = r;
         self.eq = e;
-        Ok(match (eq, on) {
-            (true, true) if self.cfg.style == 11 => {
+        Ok(match (target, on) {
+            (Target::Both, true) if self.cfg.style == 11 => {
+                "Кольцо включено. Для эквалайзера выберите рисунок вместо штатного экрана Алисы."
+            }
+            (Target::Both, true) => "Кольцо и эквалайзер включены",
+            (Target::Both, false) => "Кольцо и эквалайзер выключены",
+            (Target::Eq, true) if self.cfg.style == 11 => {
                 "Выбран штатный экран Алисы. Для полос выберите рисунок в настройках."
             }
-            (true, true) => "Эквалайзер включён",
-            (true, false) => "Эквалайзер выключен",
-            (false, true) => "Кольцо включено",
-            (false, false) => "Кольцо выключено",
+            (Target::Eq, true) => "Эквалайзер включён",
+            (Target::Eq, false) => "Эквалайзер выключен",
+            (Target::Ring, true) => "Кольцо включено",
+            (Target::Ring, false) => "Кольцо выключено",
         }
         .into())
     }
@@ -256,16 +294,29 @@ fn handle(
                 .event(p["type"].as_str().unwrap_or(""));
             Ok(Value::Null)
         }
+        "voice.command" => {
+            let Some((target, on)) = p["text"].as_str().and_then(voice_action) else {
+                return Ok(json!({"status":"declined"}));
+            };
+            Ok(match control.lock().unwrap().switch(target, on) {
+                Ok(answer) => json!({"status":"handled","answer":answer}),
+                Err(answer) => json!({"status":"failed","answer":answer}),
+            })
+        }
         "panel.action" => {
             let a = p["action"].as_str().unwrap_or("");
             if a == "colors" {
                 return palette::choose(&mut control.lock().unwrap().cfg, p);
             }
             let message = match a {
-                "eq-on" | "eq-off" | "ring-on" | "ring-off" => control
-                    .lock()
-                    .unwrap()
-                    .switch(a.starts_with("eq-"), a.ends_with("-on"))?,
+                "eq-on" | "eq-off" | "ring-on" | "ring-off" => control.lock().unwrap().switch(
+                    if a.starts_with("eq-") {
+                        Target::Eq
+                    } else {
+                        Target::Ring
+                    },
+                    a.ends_with("-on"),
+                )?,
                 "status" => report_summary(&control.lock().unwrap(), &report.lock().unwrap()),
                 _ => return Err("Действие недоступно".into()),
             };

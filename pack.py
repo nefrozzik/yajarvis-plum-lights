@@ -28,6 +28,7 @@ manifest = json.loads(Path("plugin.json").read_bytes())
 main = manifest["main"]
 binary = (Path(meta["target_directory"]) / TARGET / "release" / main).read_bytes()
 assert binary.startswith(b"\x7fELF\x02\x01") and int.from_bytes(binary[18:20], "little") == 183
+assert manifest["version"] == next(p["version"] for p in meta["packages"] if p["id"] == meta["resolve"]["root"])
 assert manifest["id"] == "plum-lights" and manifest["arch"] == "arm64"
 assert ET.parse(manifest["icon"]).getroot().tag.endswith("svg")
 notices = []
